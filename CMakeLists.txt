@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(LockGraph VERSION 0.1.0 LANGUAGES C CXX)
+project(LockGraph VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,6 +20,12 @@ if(BUILD_TESTING)
     add_executable(graph_tests tests/graph_tests.cpp)
     target_include_directories(graph_tests PRIVATE include)
     add_test(NAME graph_tests COMMAND graph_tests)
+    find_package(Python3 COMPONENTS Interpreter)
+    find_program(LOCKGRAPH_Z3 NAMES z3)
+    if(Python3_FOUND AND LOCKGRAPH_Z3)
+        add_test(NAME smt_verification COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_tests.py" "${LOCKGRAPH_Z3}")
+    endif()
     if(LOCKGRAPH_BUILD_PLUGIN)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         find_program(LLVM_OPT NAMES opt HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
@@ -27,5 +33,10 @@ if(BUILD_TESTING)
         add_test(NAME integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
             "${LLVM_CLANGXX}" "${LLVM_OPT}" "$<TARGET_FILE:LockGraph>")
+        if(LOCKGRAPH_Z3)
+            add_test(NAME hybrid_integration COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/hybrid_integration.py"
+                "${LLVM_CLANGXX}" "${LLVM_OPT}" "$<TARGET_FILE:LockGraph>" "${LOCKGRAPH_Z3}")
+        endif()
     endif()
 endif()

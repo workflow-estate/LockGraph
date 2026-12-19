@@ -4,24 +4,33 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <set>
+#include <tuple>
 #include <vector>
 
 namespace lockgraph {
 struct Evidence {
     std::string root, function, location;
+    std::set<std::string> held;
+    bool operator==(const Evidence& other) const {
+        return std::tie(root, function, location, held) ==
+               std::tie(other.root, other.function, other.location, other.held);
+    }
 };
 using Cycle = std::vector<std::string>;
 
 class Graph {
-    std::map<std::string, std::map<std::string, Evidence>> edges_;
+    std::map<std::string, std::map<std::string, std::vector<Evidence>>> edges_;
 public:
     void add(const std::string& from, const std::string& to, Evidence evidence) {
-        edges_[from].try_emplace(to, std::move(evidence));
+        auto& alternatives = edges_[from][to];
+        if (std::find(alternatives.begin(), alternatives.end(), evidence) == alternatives.end())
+            alternatives.push_back(std::move(evidence));
         edges_.try_emplace(to);
     }
     const auto& edges() const { return edges_; }
     const Evidence& evidence(const std::string& from, const std::string& to) const {
-        return edges_.at(from).at(to);
+        return edges_.at(from).at(to).front();
     }
     // DFS back edges produce actual directed cycle witnesses (not all possible cycles).
     std::vector<Cycle> cycles() const {

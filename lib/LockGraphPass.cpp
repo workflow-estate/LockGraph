@@ -9,6 +9,7 @@
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/JSON.h"
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -128,7 +129,7 @@ class Analyzer {
                             auto lock = address->name();
                             if (op == Operation::Lock) {
                                 for (const auto& previous : held)
-                                    graph_.add(previous, lock, {root, f.getName().str(), location(inst)});
+                                    graph_.add(previous, lock, {root, f.getName().str(), location(inst), held});
                                 after.insert(lock);
                             } else {
                                 after.erase(lock);
@@ -177,7 +178,7 @@ class Analyzer {
 
 public:
     explicit Analyzer(Module& module) : module_(module) {}
-    void run() {
+    void run(bool exportModel) {
         // Recognize direct pthread start routines, even when created in a helper.
         for (auto& f : module_)
             if (!f.isDeclaration())
@@ -205,6 +206,31 @@ public:
                 runRoot(f, "unknown:" + f.getName().str());
 
         auto cycles = graph_.cycles();
+        if (exportModel) {
+            json::Array candidates;
+            for (const auto& cycle : cycles) {
+                json::Array locks, edges;
+                for (const auto& lock : cycle) locks.push_back(lock);
+                for (std::size_t i = 1; i < cycle.size(); ++i) {
+                    json::Array alternatives;
+                    for (const auto& e : graph_.edges().at(cycle[i-1]).at(cycle[i])) {
+                        json::Array held;
+                        for (const auto& lock : e.held) held.push_back(lock);
+                        alternatives.push_back(json::Object{
+                            {"root", e.root}, {"function", e.function},
+                            {"location", e.location}, {"held", std::move(held)}});
+                    }
+                    edges.push_back(std::move(alternatives));
+                }
+                candidates.push_back(json::Object{
+                    {"cycle", std::move(locks)}, {"alternatives", std::move(edges)}});
+            }
+            json::Array limitations;
+            for (const auto& limitation : limitations_) limitations.push_back(limitation);
+            outs() << json::Value(json::Object{
+                {"schema_version", 1}, {"candidates", std::move(candidates)},
+                {"limitations", std::move(limitations)}}) << "\n";
+        }
         for (const auto& cycle : cycles) {
             errs() << "LockGraph: potential deadlock: ";
             for (std::size_t i = 0; i < cycle.size(); ++i)
@@ -227,8 +253,10 @@ public:
 };
 
 struct LockGraphPass : PassInfoMixin<LockGraphPass> {
+    bool exportModel = false;
+    explicit LockGraphPass(bool exportModel = false) : exportModel(exportModel) {}
     PreservedAnalyses run(Module& m, ModuleAnalysisManager&) {
-        Analyzer(m).run();
+        Analyzer(m).run(exportModel);
         return PreservedAnalyses::all();
     }
 };
@@ -240,8 +268,8 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
             pb.registerPipelineParsingCallback(
                 [](StringRef name, ModulePassManager& mpm,
                    ArrayRef<PassBuilder::PipelineElement>) {
-                    if (name != "detect-deadlock") return false;
-                    mpm.addPass(LockGraphPass());
+                    if (name != "detect-deadlock" && name != "export-lockgraph") return false;
+                    mpm.addPass(LockGraphPass(name == "export-lockgraph"));
                     return true;
                 });
         }};

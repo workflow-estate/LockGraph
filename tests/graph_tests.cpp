@@ -6,15 +6,18 @@ using lockgraph::Graph;
 void check(bool ok) { if (!ok) { std::cerr << "graph test failed\n"; std::exit(1); } }
 int main() {
     Graph g;
-    g.add("A", "B", {"t1", "f1", "file.cpp:1"});
-    g.add("B", "C", {"t2", "f2", "file.cpp:2"});
+    g.add("A", "B", {"t1", "f1", "file.cpp:1", {"A"}});
+    g.add("B", "C", {"t2", "f2", "file.cpp:2", {"B"}});
     check(g.cycles().empty());
-    g.add("C", "A", {"t3", "f3", "file.cpp:3"});
+    g.add("C", "A", {"t3", "f3", "file.cpp:3", {"C"}});
     auto cycles = g.cycles();
     check(cycles.size() == 1);
     check(cycles[0] == lockgraph::Cycle({"A", "B", "C", "A"}));
     check(g.evidence("A", "B").root == "t1");
-    g.add("D", "D", {"t4", "f4", "file.cpp:4"});
+    g.add("A", "B", {"t1", "f1", "file.cpp:1", {"A", "gate"}});
+    g.add("A", "B", {"t1", "f1", "file.cpp:1", {"A", "gate"}});
+    check(g.edges().at("A").at("B").size() == 2);
+    g.add("D", "D", {"t4", "f4", "file.cpp:4", {"D"}});
     check(g.cycles().size() == 2);
     Graph diamond;
     diamond.add("A", "B", {});

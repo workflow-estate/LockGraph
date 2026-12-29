@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <algorithm>
-#include <functional>
+#include <utility>
 #include <map>
 #include <string>
 #include <set>
@@ -20,7 +20,8 @@ struct Evidence {
 using Cycle = std::vector<std::string>;
 
 class Graph {
-    std::map<std::string, std::map<std::string, std::vector<Evidence>>> edges_;
+    using Neighbors = std::map<std::string, std::vector<Evidence>>;
+    std::map<std::string, Neighbors> edges_;
 public:
     void add(const std::string& from, const std::string& to, Evidence evidence) {
         auto& alternatives = edges_[from][to];
@@ -34,28 +35,43 @@ public:
     }
     // DFS back edges produce actual directed cycle witnesses (not all possible cycles).
     std::vector<Cycle> cycles() const {
-        std::map<std::string, unsigned> color;
-        std::map<std::string, std::size_t> index;
+        // Keep DFS frames on the heap so long dependency chains cannot
+        // exhaust the call stack. Each frame resumes at the next outgoing edge.
+        struct Frame {
+            Neighbors::const_iterator next, end;
+        };
+        std::vector<Frame> stack;
+        std::set<std::string> visited;
+        std::map<std::string, std::size_t> active;
         Cycle path;
         std::vector<Cycle> result;
-        std::function<void(const std::string&)> visit = [&](const std::string& u) {
-            color[u] = 1;
-            index[u] = path.size();
-            path.push_back(u);
-            for (const auto& [v, evidence] : edges_.at(u)) {
-                if (color[v] == 0) {
-                    visit(v);
-                } else if (color[v] == 1) {
-                    Cycle cycle(path.begin() + index.at(v), path.end());
-                    cycle.push_back(v);
-                    result.push_back(std::move(cycle));
+        auto enter = [&](const std::string& lock) {
+            const auto& neighbors = edges_.at(lock);
+            visited.insert(lock);
+            active.emplace(lock, path.size());
+            path.push_back(lock);
+            stack.push_back({neighbors.begin(), neighbors.end()});
+        };
+        for (const auto& [root, neighbors] : edges_) {
+            if (visited.count(root)) continue;
+            enter(root);
+            while (!stack.empty()) {
+                auto& frame = stack.back();
+                if (frame.next == frame.end) {
+                    active.erase(path.back());
+                    path.pop_back();
+                    stack.pop_back();
+                    continue;
+                }
+                const auto& target = (frame.next++)->first;
+                if (auto it = active.find(target); it != active.end()) {
+                    result.emplace_back(path.begin() + it->second, path.end());
+                    result.back().push_back(target);
+                } else if (!visited.count(target)) {
+                    enter(target);
                 }
             }
-            path.pop_back();
-            color[u] = 2;
-        };
-        for (const auto& [u, neighbors] : edges_)
-            if (color[u] == 0) visit(u);
+        }
         return result;
     }
 };

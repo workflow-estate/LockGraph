@@ -25,5 +25,10 @@ int main() {
     diamond.add("B", "D", {});
     diamond.add("C", "D", {});
     check(diamond.cycles().empty());
+    Graph deep;
+    for (int i = 0; i < 50000; ++i)
+        deep.add(std::to_string(i), std::to_string(i + 1), {});
+    deep.add("50000", "49999", {});
+    check(deep.cycles() == std::vector<lockgraph::Cycle>{{"49999", "50000", "49999"}});
     std::cout << "graph tests passed\n";
 }

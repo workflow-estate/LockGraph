@@ -25,6 +25,14 @@ int main() {
     diamond.add("B", "D", {});
     diamond.add("C", "D", {});
     check(diamond.cycles().empty());
+    // A -> B -> C -> D -> B: A leads into the cycle but is not part of it.
+    Graph tail;
+    tail.add("A", "B", {"ab", "ab", "ab.cpp:1", {"A"}});
+    tail.add("B", "C", {"bc", "bc", "bc.cpp:1", {"B"}});
+    tail.add("C", "D", {"cd", "cd", "cd.cpp:1", {"C"}});
+    check(tail.cycles().empty());
+    tail.add("D", "B", {"db", "db", "db.cpp:1", {"D"}});
+    check(tail.cycles() == std::vector<lockgraph::Cycle>{{"B", "C", "D", "B"}});
     Graph deep;
     for (int i = 0; i < 50000; ++i)
         deep.add(std::to_string(i), std::to_string(i + 1), {});

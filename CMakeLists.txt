@@ -30,9 +30,18 @@ if(BUILD_TESTING)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         find_program(LLVM_OPT NAMES opt HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
         find_program(LLVM_CLANGXX NAMES clang++ HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+        find_program(LLVM_LINK NAMES llvm-link HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
         add_test(NAME integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
             "${LLVM_CLANGXX}" "${LLVM_OPT}" "$<TARGET_FILE:LockGraph>")
+        set(LOCKGRAPH_MULTIFILE_ARGS
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/multi_file_integration.py"
+            "${LLVM_CLANGXX}" "${LLVM_OPT}" "${LLVM_LINK}" "$<TARGET_FILE:LockGraph>")
+        if(LOCKGRAPH_Z3)
+            list(APPEND LOCKGRAPH_MULTIFILE_ARGS "${LOCKGRAPH_Z3}")
+        endif()
+        add_test(NAME multi_file_integration COMMAND "${Python3_EXECUTABLE}" ${LOCKGRAPH_MULTIFILE_ARGS})
+        set_tests_properties(multi_file_integration PROPERTIES TIMEOUT 180)
         if(LOCKGRAPH_Z3)
             add_test(NAME hybrid_integration COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/hybrid_integration.py"

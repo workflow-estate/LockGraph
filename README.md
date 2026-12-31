@@ -57,6 +57,161 @@ LockGraph: heuristic analysis; no proof of deadlock freedom.
 
 For multiple translation units, compile each to bitcode with the same Clang version and combine with llvm-link before running opt. Use optimization level -O1 to expose common C++ RAII lock operations; higher optimization levels may obscure source structure. Compile only code you are authorized to analyze.
 
+## Multiple source files and longer cycles
+
+LockGraph analyzes one LLVM module per invocation. Compile each C++ translation
+unit separately, then combine its bitcode with `llvm-link` before analysis.
+Headers are included by the compiler; do not compile them as separate modules.
+Use the same LLVM major version, target, include paths and preprocessor settings
+throughout. A native executable is not needed.
+
+The repository includes these multi-file examples:
+
+| Example | Sources | Dependencies after linking | Expected result |
+| --- | --- | --- | --- |
+| Cross-file inversion | `examples/multi_file/{locks,main,forward,reverse}.cpp` | `A → B`, `B → A` | Cycle `A → B → A`; SMT SAT |
+| Consistent ordering | Replace `reverse.cpp` above with `ordered.cpp` | Both threads use `A → B` | No candidate cycle; not a general safety proof |
+| Longer cycle with an incoming dependency | `examples/long_cycle/{locks,main,ab,bc,cd,db}.cpp` | `A → B → C → D → B` | Cycle `B → C → D → B`; SMT SAT |
+
+**The inversion and longer-cycle examples are intentionally unsafe. Compile and
+analyze their bitcode; do not execute them.** The tests never execute these programs.
+
+### Select the toolchain
+
+From the repository root, after building the plugin, select tools matching the
+LLVM version used for the build. On Linux with LLVM 18:
+
+```bash
+LOCKGRAPH_CLANGXX=clang++-18
+LOCKGRAPH_LLVM_LINK=llvm-link-18
+LOCKGRAPH_OPT=opt-18
+LOCKGRAPH_PLUGIN=./build/LockGraph.so
+```
+
+On macOS with Homebrew LLVM on `PATH` as described above:
+
+```bash
+LOCKGRAPH_CLANGXX=clang++
+LOCKGRAPH_LLVM_LINK=llvm-link
+LOCKGRAPH_OPT=opt
+LOCKGRAPH_PLUGIN=./build/LockGraph.dylib
+```
+
+Use the actual plugin filename produced by your build if it differs.
+
+### Cross-file inversion and ordered control
+
+`locks.h` declares the shared mutexes with `extern`; `locks.cpp` defines them
+once. `main.cpp` starts a worker and calls `acquire_ab()` from `forward.cpp`.
+`reverse.cpp` defines the worker's opposite acquisition order. Separate-file
+analysis sees only part of the graph; linking makes both directions and the
+cross-file function bodies available to one analysis.
+
+```bash
+mkdir -p build/examples/multi_file
+for source in locks main forward reverse; do
+  "$LOCKGRAPH_CLANGXX" -std=c++17 -O1 -g -pthread -emit-llvm -c \
+    "examples/multi_file/$source.cpp" \
+    -o "build/examples/multi_file/$source.bc"
+done
+"$LOCKGRAPH_LLVM_LINK" \
+  build/examples/multi_file/locks.bc build/examples/multi_file/main.bc \
+  build/examples/multi_file/forward.bc build/examples/multi_file/reverse.bc \
+  -o build/examples/multi_file/inversion.bc
+"$LOCKGRAPH_OPT" -load-pass-plugin="$LOCKGRAPH_PLUGIN" \
+  -passes=detect-deadlock -disable-output build/examples/multi_file/inversion.bc
+```
+
+Expected diagnostic: `LockGraph: potential deadlock: @A -> @B -> @A`.
+
+For the ordered control, use `ordered.cpp` instead of `reverse.cpp`:
+
+```bash
+"$LOCKGRAPH_CLANGXX" -std=c++17 -O1 -g -pthread -emit-llvm -c \
+  examples/multi_file/ordered.cpp -o build/examples/multi_file/ordered.bc
+"$LOCKGRAPH_LLVM_LINK" \
+  build/examples/multi_file/locks.bc build/examples/multi_file/main.bc \
+  build/examples/multi_file/forward.bc build/examples/multi_file/ordered.bc \
+  -o build/examples/multi_file/ordered-program.bc
+"$LOCKGRAPH_OPT" -load-pass-plugin="$LOCKGRAPH_PLUGIN" \
+  -passes=detect-deadlock -disable-output build/examples/multi_file/ordered-program.bc
+```
+
+Both worker alternatives define `worker()`: link exactly one of `reverse.bc` or
+`ordered.bc`, never both. Link the explicit input list, rather than a wildcard
+that could accidentally include a previously linked output module.
+
+### A → B → C → D → B
+
+Four worker functions in separate files each acquire one pair of mutexes, then
+release them in reverse order:
+
+| Source | Held mutex when requesting the next mutex | Recorded edge |
+| --- | --- | --- |
+| `ab.cpp` | A, requesting B | `A → B` |
+| `bc.cpp` | B, requesting C | `B → C` |
+| `cd.cpp` | C, requesting D | `C → D` |
+| `db.cpp` | D, requesting B | `D → B` |
+
+```mermaid
+flowchart LR
+    A --> B
+    B --> C
+    C --> D
+    D --> B
+```
+
+The cycle starts and ends at B: **B → C → D → B**. A leads into the cycle and
+is not a participant in the cycle witness. The DFS tracks its active path, so a
+back edge to B extracts the suffix beginning at B, not the entire path from A.
+The existing graph algorithm supports cycles longer than two locks; this example
+and the regression tests exercise that behavior without changing the detector.
+
+```bash
+mkdir -p build/examples/long_cycle
+for source in locks main ab bc cd db; do
+  "$LOCKGRAPH_CLANGXX" -std=c++17 -O1 -g -pthread -emit-llvm -c \
+    "examples/long_cycle/$source.cpp" \
+    -o "build/examples/long_cycle/$source.bc"
+done
+"$LOCKGRAPH_LLVM_LINK" \
+  build/examples/long_cycle/locks.bc build/examples/long_cycle/main.bc \
+  build/examples/long_cycle/ab.bc build/examples/long_cycle/bc.bc \
+  build/examples/long_cycle/cd.bc build/examples/long_cycle/db.bc \
+  -o build/examples/long_cycle/program.bc
+"$LOCKGRAPH_OPT" -load-pass-plugin="$LOCKGRAPH_PLUGIN" \
+  -passes=detect-deadlock -disable-output build/examples/long_cycle/program.bc
+```
+
+Expected diagnostic: `LockGraph: potential deadlock: @B -> @C -> @D -> @B`.
+There are four dependencies in the complete graph, but three edges in the cycle.
+
+To refine this candidate with Z3:
+
+```bash
+python3 tools/verify.py --bitcode build/examples/long_cycle/program.bc \
+  --opt "$LOCKGRAPH_OPT" --plugin "$LOCKGRAPH_PLUGIN" \
+  --smt-dir build/examples/long_cycle/smt
+```
+
+The expected report contains one SAT candidate and three abstract waiting
+participants: B's owner requests C, C's owner requests D, and D's owner requests B.
+The verifier exits with code **1** for this SAT finding; that is the documented
+finding status, not a command failure. SAT still describes compatible ownership
+in the exported model, not proof of a reachable runtime schedule.
+
+This dependency graph combines acquisition paths from different workers. If a
+*single* thread instead holds A, B, C and D and requests B again without releasing
+it, LockGraph also records a `B → B` self-dependency and edges from the other held
+locks. Nonrecursive mutex reacquisition is a different case from the three-worker
+cycle illustrated here.
+
+Each individual module in these fixtures is acyclic. The `multi_file_integration`
+CTest compiles the real examples, verifies that the cycle appears after linking,
+checks source-linked acquisition evidence and the ordered control, and runs the
+SMT path when Z3 is installed. Library code available only as native machine code
+remains opaque; linking the available bitcode does not remove that limitation.
+
 ## Hybrid verification (v0.2)
 
 Install the Z3 command-line solver (Ubuntu: `sudo apt install z3`; macOS: `brew install z3`). The verifier uses
@@ -127,7 +282,7 @@ ctest --test-dir build --output-on-failure
 
 CI installs LLVM 18 and Z3 and tests the full extraction/refinement pipeline,
 including a genuine inversion, a gate-protected inversion, alternative evidence,
-and nonrecursive self-acquisition. The regression programs are compiled, not
+nonrecursive self-acquisition, and multi-file inversion/ordered/long-cycle examples. The regression programs are compiled, not
 executed.
 
 ## Analysis

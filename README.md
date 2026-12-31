@@ -4,7 +4,9 @@ An experimental hybrid static analysis and SMT-based verification engine for C/C
 
 ## Build
 
-Linux, LLVM/Clang 18+ (matching major version), CMake 3.20+, C++17 and Python 3 for integration tests. LLVM 18 is the CI target.
+LLVM/Clang 18+ (matching major version), CMake 3.20+, C++17 and Python 3 for integration tests. LLVM 18 is the CI target.
+
+### Linux
 
 ```bash
 sudo apt install llvm-18-dev clang-18 cmake ninja-build z3
@@ -13,11 +15,32 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+### macOS
+
+Install the Xcode Command Line Tools, then Homebrew LLVM, CMake and Z3. Homebrew LLVM is keg-only; put its `bin` directory on `PATH` so `llvm-config`, `clang++` and `opt` come from that toolchain. Use the same LLVM major version for the plugin, `clang++` and `opt`. CMake uses the default generator (Unix Makefiles). If `build` was previously configured with another generator such as Ninja, remove that directory before reconfiguring.
+
+```bash
+brew install llvm cmake z3
+export PATH="$(brew --prefix llvm)/bin:$PATH"
+cmake -S . -B build -DLLVM_DIR="$(llvm-config --cmakedir)"
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The plugin is `build/LockGraph.dylib`. To match CI, install `llvm@18` and use `$(brew --prefix llvm@18)` in the `PATH` export.
+
 ## Analyze
 
 ```bash
 clang++-18 -O1 -g -pthread -emit-llvm -c examples/inversion.cpp -o inversion.bc
 opt-18 -load-pass-plugin=./build/LockGraph.so -passes=detect-deadlock -disable-output inversion.bc
+```
+
+On macOS with Homebrew LLVM on `PATH`:
+
+```bash
+clang++ -O1 -g -pthread -emit-llvm -c examples/inversion.cpp -o inversion.bc
+opt -load-pass-plugin=./build/LockGraph.dylib -passes=detect-deadlock -disable-output inversion.bc
 ```
 
 The plugin filename may differ depending on your platform and LLVM build; use the actual generated shared library. The example is intentionally unsafe: do not execute it.
@@ -36,13 +59,15 @@ For multiple translation units, compile each to bitcode with the same Clang vers
 
 ## Hybrid verification (v0.2)
 
-Install the Z3 command-line solver (Ubuntu: `sudo apt install z3`). The verifier uses
+Install the Z3 command-line solver (Ubuntu: `sudo apt install z3`; macOS: `brew install z3`). The verifier uses
 Python 3 standard library only and invokes a local solver, not a network service.
 
 ```bash
 python3 tools/verify.py --bitcode inversion.bc --opt opt-18 \
   --plugin build/LockGraph.so --smt-dir verification
 ```
+
+On macOS, pass `--opt opt` and `--plugin build/LockGraph.dylib`.
 
 The original `detect-deadlock` pass is unchanged as a standalone static diagnostic.
 To inspect or archive the input model and rerun verification independently:
@@ -53,6 +78,8 @@ opt-18 -load-pass-plugin=./build/LockGraph.so -passes=export-lockgraph \
 python3 tools/verify.py --model lockgraph-model.json --smt-dir verification
 z3 verification/cycle-0000.smt2
 ```
+
+On macOS, use `opt` and `./build/LockGraph.dylib` for the export step.
 
 ### Verification contract
 
